@@ -1,13 +1,16 @@
 package io.github.cacack.keginker.nfc
 
+internal const val ST = "STMicroelectronics"
+internal const val NXP = "NXP"
+
 /**
  * IC manufacturer codes seen on NFC tags. 02 to 07 are from the ISO/IEC
  * 7816-6 register (Amd 1:2000, Table 9, where 04 is Philips, now NXP); 16
  * and 1D are from Proxmark3's list (client/src/cmdhf14a.c).
  */
 private val CHIP_MAKERS = mapOf(
-    0x02 to "STMicroelectronics",
-    0x04 to "NXP",
+    0x02 to ST,
+    0x04 to NXP,
     0x05 to "Infineon",
     0x07 to "Texas Instruments",
     0x16 to "EM Microelectronic",

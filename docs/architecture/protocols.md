@@ -215,6 +215,18 @@ vendor pass. The report shows memory read by Type 2 READ and Read Single
 Block once, under Memory, where a UID split across replies is still hidden;
 those exchanges show only the status and a count of data bytes.
 
+Three more documented reads identify the chip, each sent only where its maker
+or standard defines it:
+
+| Sent to | Commands | Gives | Hidden in reports |
+|---|---|---|---|
+| ISO-DEP with an NXP UID | GetVersion, wrapped (`90 60 00 00 00`), then `90 AF 00 00 00` while the reply ends in `91 AF`, at most twice ([NTAG 424 DNA](https://www.nxp.com/docs/en/data-sheet/NT4H2421Gx.pdf), 10.5.2) | chip type, version and storage | the last frame: UID and production data |
+| ISO-DEP with an ST UID | SELECT the system file `E101`, READ BINARY 18 bytes ([ST25TA64K](https://www.st.com/resource/en/datasheet/st25ta64k.pdf)) | product code and memory size | UID and event counter |
+| NFC-V whose system information leaves out its memory size | Extended Get System Information (`02 3B 3F`; [ST25DV](https://www.st.com/resource/en/datasheet/st25dv04k.pdf), 7.6.23) | block count and size | UID |
+
+These reads don't change what a tag holds or shows, but a chip set up to count
+its reads counts the probe's too.
+
 ### Vendor queries (opt-in)
 
 The **Also try vendor commands** switch, off by default, adds a pass that

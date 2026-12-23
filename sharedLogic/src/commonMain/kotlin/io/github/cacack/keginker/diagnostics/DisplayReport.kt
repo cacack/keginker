@@ -7,13 +7,17 @@ import io.github.cacack.keginker.ezsign.TestWriteRecord
 import io.github.cacack.keginker.ezsign.ezSignTlvs
 import io.github.cacack.keginker.nfc.TagKind
 import io.github.cacack.keginker.probe.DEVICE_INFO
+import io.github.cacack.keginker.probe.NEXT_FRAME
 import io.github.cacack.keginker.probe.NfcVSystemInfo
 import io.github.cacack.keginker.probe.ProbeExchange
 import io.github.cacack.keginker.probe.ProbeResult
 import io.github.cacack.keginker.probe.ProbePass
 import io.github.cacack.keginker.probe.ProbeStep
+import io.github.cacack.keginker.probe.ST_SYSTEM_FILE_BYTES
 import io.github.cacack.keginker.probe.VIDABAY_INFO
+import io.github.cacack.keginker.probe.WRAPPED_GET_VERSION
 import io.github.cacack.keginker.probe.describeNdefRecord
+import io.github.cacack.keginker.probe.hasNextFrame
 import io.github.cacack.keginker.probe.isOk
 import io.github.cacack.keginker.probe.likelyDisplay
 import io.github.cacack.keginker.probe.parseVidaBayInfo
@@ -30,6 +34,21 @@ internal const val MIN_HIDDEN_UID_BYTES = 4
 
 /** Where an ISO/IEC 15693-3 Get System Information reply holds the 8-byte UID, after the flags and info flags. */
 private val SYSTEM_INFO_UID = 2..9
+
+/** Both Get System Information steps, whose replies hold the UID in the same place. */
+private val SYSTEM_INFO_STEPS = setOf(ProbeStep.GET_SYSTEM_INFO, ProbeStep.GET_EXTENDED_SYSTEM_INFO)
+
+/** Data bytes in each of the first two frames of a wrapped GetVersion reply. */
+private const val VERSION_FRAME_BYTES = 7
+
+/** Where ST's system file holds its event counter, which tells how often a tag was used. */
+private val ST_EVENT_COUNTER = 4..6
+
+/** ST's Type 4 product codes (ST25TA and M24SR datasheets). */
+private val ST_PRODUCTS = mapOf(
+    0xE3 to "ST25TA02KB", 0xA3 to "ST25TA02KB-P", 0xF3 to "ST25TA02KB-D",
+    0xE4 to "ST25TA512B", 0xC4 to "ST25TA64K", 0x84 to "M24SR64",
+)
 
 /** The documented steps that read the tag's memory, whose data the report shows only under Memory. */
 private val DATA_READS = setOf(ProbeStep.READ_PAGES, ProbeStep.READ_BLOCKS)
@@ -73,6 +92,8 @@ fun formatDisplayReport(app: AppInfo, device: DeviceInfo, result: ProbeResult, t
     }
     field("Capability container", result.capabilityContainer?.let(::hex))
     field("Product version", result.version?.let { "${hex(it)} (${describeVersion(it)})" })
+    field("Product version", result.exchanges.firstOrNull { it.command.contentEquals(WRAPPED_GET_VERSION) }?.reply?.let(::describeWrappedVersion))
+    field("ST system file", result.exchanges.firstOrNull { it.step == ProbeStep.READ_SYSTEM_FILE }?.reply?.let(::describeStSystemFile))
     field("Signature", result.signature?.let(::shortUid))
     field("System information", result.systemInfo?.let(::describeSystemInfo))
     val ndef = result.ndef
@@ -192,6 +213,21 @@ private fun describeVersion(version: ByteArray): String {
         "version ${version[4].toInt() and 0xFF}.${version[5].toInt() and 0xFF}, storage ${byte(6)}: $size"
 }
 
+/** The hardware frame of a wrapped GetVersion [reply], which has GET_VERSION's fields but its leading 00; null for any other reply. */
+private fun describeWrappedVersion(reply: ByteArray): String? {
+    if (reply.size != VERSION_FRAME_BYTES + 2 || !hasNextFrame(reply)) return null
+    val hardware = reply.copyOfRange(0, VERSION_FRAME_BYTES)
+    return "${hardware.toHex()} (${describeVersion(byteArrayOf(0) + hardware)})"
+}
+
+/** The product and memory size in ST's system file, or null if [reply] isn't one. */
+private fun describeStSystemFile(reply: ByteArray): String? {
+    if (reply.size != ST_SYSTEM_FILE_BYTES + 2 || !isOk(reply)) return null
+    fun u8(index: Int) = reply[index].toInt() and 0xFF
+    val product = u8(17)
+    return "product ${byteHex(product)} (${ST_PRODUCTS[product] ?: "not one KegInker knows"}), ${(u8(15) shl 8 or u8(16)) + 1} bytes"
+}
+
 private fun describeSystemInfo(info: NfcVSystemInfo): String = listOfNotNull(
     info.dsfid?.let { "DSFID ${byteArrayOf(it.toByte()).toHex()}" },
     info.afi?.let { "AFI ${byteArrayOf(it.toByte()).toHex()}" },
@@ -210,10 +246,18 @@ private fun replyText(exchange: ProbeExchange, uid: ByteArray?): String {
     if (exchange.step == ProbeStep.READ_SIGNATURE && reply.size > 1) return "[signature ${shortUid(reply)}]"
     val hidden = uidHidden(reply, uid).toMutableList()
     // Hidden even when the platform didn't report the UID.
-    if (exchange.step == ProbeStep.GET_SYSTEM_INFO && reply.size > SYSTEM_INFO_UID.last) {
+    if (exchange.step in SYSTEM_INFO_STEPS && reply.size > SYSTEM_INFO_UID.last) {
         // ISO 15693 sends the UID least significant byte first; it's written the other way round.
         val shown = uid ?: reply.copyOfRange(SYSTEM_INFO_UID.first, SYSTEM_INFO_UID.last + 1).reversedArray()
         hidden += Hidden(SYSTEM_INFO_UID, uidMarker(shown))
+    }
+    // Only the software frame is safe to show: the last holds the UID and production data.
+    if (exchange.command.contentEquals(NEXT_FRAME) && reply.size > 2 && !(hasNextFrame(reply) && reply.size == VERSION_FRAME_BYTES + 2)) {
+        // First, so its marker is the one shown where the UID is hidden too.
+        hidden.add(0, Hidden(0 until reply.size - 2, "[UID and production data hidden]"))
+    }
+    if (exchange.step == ProbeStep.READ_SYSTEM_FILE && reply.size > ST_EVENT_COUNTER.last) {
+        hidden += Hidden(ST_EVENT_COUNTER, "[counter hidden]")
     }
     if (exchange.pass == ProbePass.VENDOR && exchange.command.contentEquals(DEVICE_INFO)) hidden += deviceIdHidden(reply)
     if (exchange.pass == ProbePass.VENDOR && exchange.command.contentEquals(VIDABAY_INFO)) {

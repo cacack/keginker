@@ -78,6 +78,67 @@ class DisplayProbeTest {
         assertEquals(1, assertNotNull(result.ndef).records.size, "The NDEF message is still read")
     }
 
+    private fun type4From(uidStart: Int, tag: Transport) =
+        classifyIsoDepTag(TagInfo(listOf("IsoDep"), bytes(uidStart, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66))) { tag }
+
+    private val chipSteps = setOf(ProbeStep.GET_VERSION, ProbeStep.SELECT_SYSTEM_FILE, ProbeStep.READ_SYSTEM_FILE)
+
+    private fun chipReads(result: ProbeResult) = result.exchanges.filter { it.step in chipSteps }.map { it.command.toList() }
+
+    @Test
+    fun anNxpChipIsAskedForEveryFrameOfItsVersion() = runTest {
+        val tag = Type4Tag(launcherRecord("x"), versionFrames = ntag424Frames(ByteArray(7)))
+
+        val result = probeDisplay(type4From(0x04, tag))
+
+        assertEquals(listOf(WRAPPED_GET_VERSION, NEXT_FRAME, NEXT_FRAME).map { it.toList() }, chipReads(result))
+        assertNull(result.note)
+    }
+
+    @Test
+    fun aRefusedVersionIsNotAskedForMoreFrames() = runTest {
+        val result = probeDisplay(type4From(0x04, Type4Tag(launcherRecord("x"))))
+
+        assertEquals(listOf(WRAPPED_GET_VERSION.toList()), chipReads(result))
+    }
+
+    @Test
+    fun anStChipIsAskedForItsSystemFile() = runTest {
+        val tag = Type4Tag(launcherRecord("x"), systemFile = st25taSystemFile(ByteArray(7)))
+
+        val result = probeDisplay(type4From(0x02, tag))
+
+        assertEquals(listOf(selectFile(ST_SYSTEM_FILE_ID), readBinary(0, 18)).map { it.toList() }, chipReads(result))
+    }
+
+    @Test
+    fun aMakersReadsGoToNoOtherChip() = runTest {
+        // Fudan, and Waveshare's ASCII UID.
+        listOf(0x1D, 0x57).forEach { uidStart ->
+            assertEquals(emptyList(), chipReads(probeDisplay(type4From(uidStart, Type4Tag(launcherRecord("x"))))))
+        }
+    }
+
+    @Test
+    fun aLargeNfcVTagGivesItsSizeInTheExtendedSystemInformation() = runTest {
+        val tag = NfcVTag(type5Memory(ndefTlv(launcherRecord("x")), size = 512), declaredBlocks = 512, largeMemory = true)
+
+        val result = probeDisplay(nfcV(tag))
+
+        val info = assertNotNull(result.systemInfo)
+        assertEquals(listOf<Int?>(512, 4, 0x26), listOf(info.blockCount, info.blockSize, info.icReference))
+        assertEquals(1, tag.sent.count { it.contentEquals(GET_EXTENDED_SYSTEM_INFO) })
+    }
+
+    @Test
+    fun anNfcVTagThatGaveItsSizeIsNotAskedAgain() = runTest {
+        val tag = NfcVTag(type5Memory(ndefTlv(launcherRecord("x"))))
+
+        probeDisplay(nfcV(tag))
+
+        assertTrue(tag.sent.none { it.contentEquals(GET_EXTENDED_SYSTEM_INFO) })
+    }
+
     @Test
     fun type4NeverReadsPastTheDeclaredFileSize() = runTest {
         val tag = Type4Tag(ndefRecord(2, "x/y", ByteArray(200)), fileSize = 100)
@@ -86,7 +147,7 @@ class DisplayProbeTest {
 
         assertNull(result.ndef)
         assertEquals("The NDEF length is more than its file holds.", result.note)
-        assertEquals(ProbeStep.READ_NDEF_LENGTH, result.exchanges.last().step)
+        assertTrue(result.exchanges.none { it.step == ProbeStep.READ_NDEF })
     }
 
     @Test
@@ -104,7 +165,8 @@ class DisplayProbeTest {
     fun type4WithoutTheNdefApplicationGetsOnlyTheSelect() = runTest {
         val tag = Type4Tag(ByteArray(0), hasNdefApp = false)
 
-        val result = probeDisplay(isoDep(tag))
+        // An ST chip: its system file is in the NDEF application, so it isn't asked for either.
+        val result = probeDisplay(type4From(0x02, tag))
 
         assertEquals(PROBE_AIDS.size, tag.sent.size)
         assertTrue(result.acceptedAids.isEmpty())

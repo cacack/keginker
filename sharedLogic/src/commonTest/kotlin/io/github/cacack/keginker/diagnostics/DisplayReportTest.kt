@@ -35,8 +35,10 @@ import io.github.cacack.keginker.probe.VIDABAY_STATUS_REPLY
 import io.github.cacack.keginker.probe.Type2Tag
 import io.github.cacack.keginker.probe.Type4Tag
 import io.github.cacack.keginker.probe.launcherRecord
+import io.github.cacack.keginker.probe.ntag424Frames
 import io.github.cacack.keginker.probe.ndefTlv
 import io.github.cacack.keginker.probe.probeDisplay
+import io.github.cacack.keginker.probe.st25taSystemFile
 import io.github.cacack.keginker.probe.type2Memory
 import io.github.cacack.keginker.probe.type5Memory
 import io.github.cacack.keginker.waveshare.FailureKind
@@ -300,6 +302,33 @@ class DisplayReportTest {
         )
         assertFalse(serial.toHex() in text, text)
         assertFalse("12 34 AB CD" in text, text)
+    }
+
+    @Test
+    fun anNxpChipsVersionIsDecodedAndItsUidFrameHidden() = runTest {
+        val uid = bytes(0x04, 0xA2, 0x3F, 0x5C, 0x71, 0x68, 0x90)
+        val tag = Type4Tag(launcherRecord("x"), versionFrames = ntag424Frames(uid))
+
+        val text = formatDisplayReport(APP, DEVICE, probeDisplay(classifyIsoDepTag(TagInfo(listOf("IsoDep"), uid)) { tag }))
+
+        assertTrue("Chip maker (from the UID): NXP" in text, text)
+        assertTrue("Product version: 04 04 02 30 00 11 05 (vendor 04, type 04" in text, text)
+        assertTrue("< [UID and production data hidden] 91 00" in text, text)
+        assertFalse("CF 39 D4 49" in text, text)
+        assertNoFullUid(text, uid)
+    }
+
+    @Test
+    fun anStChipsSystemFileIsDecodedAndItsUidAndCounterHidden() = runTest {
+        val uid = bytes(0x02, 0xC4, 0x3F, 0x5C, 0x71, 0x68, 0x90)
+        val tag = Type4Tag(launcherRecord("x"), systemFile = st25taSystemFile(uid))
+
+        val text = formatDisplayReport(APP, DEVICE, probeDisplay(classifyIsoDepTag(TagInfo(listOf("IsoDep"), uid)) { tag }))
+
+        assertTrue("ST system file: product C4 (ST25TA64K), 8192 bytes" in text, text)
+        assertTrue("[counter hidden]" in text, text)
+        assertFalse("77 66 55" in text, text)
+        assertNoFullUid(text, uid)
     }
 
     @Test

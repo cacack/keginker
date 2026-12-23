@@ -12,7 +12,12 @@ import io.github.cacack.keginker.probe.ProbeExchange
 import io.github.cacack.keginker.probe.ProbeResult
 import io.github.cacack.keginker.probe.ProbePass
 import io.github.cacack.keginker.probe.ProbeStep
+import io.github.cacack.keginker.probe.VIDABAY_INFO
 import io.github.cacack.keginker.probe.describeNdefRecord
+import io.github.cacack.keginker.probe.isOk
+import io.github.cacack.keginker.probe.likelyDisplay
+import io.github.cacack.keginker.probe.parseVidaBayInfo
+import io.github.cacack.keginker.probe.vidaBaySession
 import io.github.cacack.keginker.waveshare.REPLY_SHOWN_BYTES
 import io.github.cacack.keginker.waveshare.activity
 import io.github.cacack.keginker.waveshare.toHex
@@ -80,6 +85,7 @@ fun formatDisplayReport(app: AppInfo, device: DeviceInfo, result: ProbeResult, t
             ndef.error?.let { appendLine("    Stopped: $it") }
         }
     }
+    field("Likely display", likelyDisplay(result))
     result.memory?.let { memory ->
         appendLine("  Memory (${memory.size} bytes)")
         val hidden = uidHidden(memory, uid)
@@ -91,6 +97,13 @@ fun formatDisplayReport(app: AppInfo, device: DeviceInfo, result: ProbeResult, t
     val notDecoded = result.deviceInfoNotDecoded?.let { "The EZ Sign device information didn't decode: $it." }
     field("Note", listOfNotNull(result.note, notDecoded).joinToString(" ").ifEmpty { null })
     result.deviceInfo?.let { ezSignSection(it, ::hex) }
+    result.exchanges.firstOrNull { it.pass == ProbePass.VENDOR && it.command.contentEquals(VIDABAY_INFO) }
+        ?.reply?.let(::parseVidaBayInfo)?.let {
+            appendLine()
+            appendLine("VidaBay Snap frame information")
+            field("Firmware", it.firmware)
+            field("Resolution", "${it.width} × ${it.height}")
+        }
     appendLine()
     exchangeLines(
         result.exchanges.map {
@@ -203,6 +216,9 @@ private fun replyText(exchange: ProbeExchange, uid: ByteArray?): String {
         hidden += Hidden(SYSTEM_INFO_UID, uidMarker(shown))
     }
     if (exchange.pass == ProbePass.VENDOR && exchange.command.contentEquals(DEVICE_INFO)) hidden += deviceIdHidden(reply)
+    if (exchange.pass == ProbePass.VENDOR && exchange.command.contentEquals(VIDABAY_INFO)) {
+        vidaBaySession(reply)?.let { hidden += Hidden(it, "[session value hidden]") }
+    }
     return shownHex(reply, hidden)
 }
 
@@ -235,6 +251,3 @@ private fun deviceIdHidden(reply: ByteArray): List<Hidden> {
         Hidden(it.valueStart until it.valueEnd, "[${byteHex(it.tag)} ${shortUid(reply.copyOfRange(it.valueStart, it.valueEnd))}]")
     }
 }
-
-private fun isOk(reply: ByteArray) =
-    reply.size >= 2 && reply[reply.size - 2] == 0x90.toByte() && reply[reply.size - 1] == 0x00.toByte()

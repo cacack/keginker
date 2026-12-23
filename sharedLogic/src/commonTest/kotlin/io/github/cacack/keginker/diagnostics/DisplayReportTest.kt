@@ -29,6 +29,9 @@ import io.github.cacack.keginker.probe.ProbePass
 import io.github.cacack.keginker.probe.ProbeResult
 import io.github.cacack.keginker.probe.ProbeStep
 import io.github.cacack.keginker.probe.TEST_VENDOR_QUERIES
+import io.github.cacack.keginker.probe.VIDABAY_INFO_REPLY
+import io.github.cacack.keginker.probe.VIDABAY_SESSION
+import io.github.cacack.keginker.probe.VIDABAY_STATUS_REPLY
 import io.github.cacack.keginker.probe.Type2Tag
 import io.github.cacack.keginker.probe.Type4Tag
 import io.github.cacack.keginker.probe.launcherRecord
@@ -290,13 +293,39 @@ class DisplayReportTest {
         val text = formatDisplayReport(APP, DEVICE, result)
 
         val serial = "SEAA000282".encodeToByteArray()
-        assertTrue("Vendor queries: on, 1 listed, 1 sent" in text, text)
+        assertTrue("Vendor queries: on, 2 listed, 1 sent" in text, text)
         assertTrue(
             "< A0 07 00 07 14 02 58 01 90 A1 07 01 00 00 00 00 00 00 C0 0A [C0 53 45 41 … (10 bytes)] C1 04 [C1 12 34 … (4 bytes)] 90 00" in text,
             text,
         )
         assertFalse(serial.toHex() in text, text)
         assertFalse("12 34 AB CD" in text, text)
+    }
+
+    @Test
+    fun aVidaBayReportDecodesTheFrameAndHidesTheSessionValue() = runTest {
+        // The session value last, and before a final 90 00.
+        listOf(VIDABAY_INFO_REPLY, VIDABAY_INFO_REPLY + OK).forEach { reply ->
+            val tag = Type4Tag(launcherRecord("x"), vidaBayStatus = VIDABAY_STATUS_REPLY, vidaBayInfo = reply)
+            val result = probeDisplay(classifyIsoDepTag(TagInfo(listOf("IsoDep", "NfcA"), UID)) { tag }, vendorQueries = true)
+
+            val text = formatDisplayReport(APP, DEVICE, result)
+
+            listOf(
+                "VidaBay Snap frame information", "Firmware: SN3H-G-31-V100", "Resolution: 400 × 300", "[session value hidden]",
+            ).forEach { assertTrue(it in text, "Missing \"$it\" in:\n$text") }
+            assertFalse(VIDABAY_SESSION.toHex() in text, text)
+        }
+    }
+
+    @Test
+    fun aVidaBayReplyThatDoesNotDecodeGetsNoSection() = runTest {
+        listOf(bytes(0x6A, 0x82), OK, ByteArray(40), ByteArray(0)).forEach { reply ->
+            val tag = Type4Tag(launcherRecord("x"), vidaBayStatus = VIDABAY_STATUS_REPLY, vidaBayInfo = reply)
+            val result = probeDisplay(classifyIsoDepTag(TagInfo(listOf("IsoDep", "NfcA"), UID)) { tag }, vendorQueries = true)
+
+            assertFalse("VidaBay Snap frame information" in formatDisplayReport(APP, DEVICE, result))
+        }
     }
 
     @Test

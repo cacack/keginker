@@ -3,6 +3,8 @@
 NFC e-paper tags fall into several protocol families that are not compatible
 with each other. KegInker supports Waveshare classic, Waveshare Rev2.2 and
 the [EZ Sign family](#ez-sign-family).
+[display-catalog.md](display-catalog.md) lists the other displays we know of
+and how each identifies itself.
 
 ## Waveshare classic
 
@@ -183,10 +185,27 @@ that vendor queries go out only when the user turns them on.
 
 | Tag | Commands | Defined by |
 |---|---|---|
-| ISO-DEP | SELECT each listed AID (`00 A4 04 00 …`; only `D2760000850101`, the NDEF application, which iOS needs listed in Info.plist). If the NDEF application answers: SELECT the capability container `E103` (`00 A4 00 0C`), READ BINARY its 15 bytes (`00 B0`), then SELECT the NDEF file it names and READ BINARY its length and message. | ISO/IEC 7816-4; NFC Forum Type 4 Tag |
+| ISO-DEP | SELECT each listed AID (`00 A4 04 00 …`; only `D2760000850101`, the NDEF application, which iOS needs listed in Info.plist). If the NDEF application answers: SELECT the capability container `E103` (`00 A4 00 0C`), READ BINARY its first 15 bytes (`00 B0`), then the rest if it declares more, up to 128, which lists any vendor files; then SELECT the NDEF file it names and READ BINARY its length and message. | ISO/IEC 7816-4; NFC Forum Type 4 Tag |
 | NFC-A, not ISO-DEP | Type 2 READ (`30 <page>`) from page 3, the capability container, 16 bytes at a time, until the NDEF message TLV is complete. Pages 0–2 hold the full UID, which reports shorten, so they're never read. | NFC Forum Type 2 Tag |
 | NFC-A identity | After the Type 2 reads: GET_VERSION (`60`), the 8-byte vendor, product and storage size, and READ_SIG (`3C 00`), the 32-byte originality signature, which reports shorten as they do the UID. An error reply, or none (Android throws on a NAK), is recorded and the probe moves on. | NXP NTAG213/215/216 and MIFARE Ultralight EV1 datasheets |
 | NFC-V | Get System Information (`02 2B`), then Read Single Block (`02 20 <block>`) from block 0 until the declared count (64 if the tag doesn't answer Get System Information) or the first error. If the memory starts with a capability container, the NDEF message TLV in it. Flags `02` mean not addressed, so commands never carry the UID. | ISO/IEC 15693-3; NFC Forum Type 5 Tag |
+
+The report also names the chip's maker from the UID, which sends nothing
+(`chipMaker`): the first byte of a 7- or 10-byte ISO 14443 UID, or the second
+of an ISO 15693 one, is an ISO/IEC 7816-6 manufacturer code. It's the maker
+of the NFC chip, rarely the display's vendor.
+
+Its "Likely display" line names an electronic shelf label by what published
+reads of one hold (`likelyDisplay`; its sources are in the code):
+
+| Label | Recognized by | Image updated over |
+|---|---|---|
+| Hanshow | Type 4, its exact capability container, and a text record of four hex bytes (`54-8F-95-8B`) | 2.4 GHz radio |
+| SES-imagotag (Vusion) | a link to `https://nfc.imagotag.com/` | radio |
+| XTE | `<12 hex digits>,<type>,<height>,<width>,<colors>,…` | Bluetooth |
+
+A Type 4 read never goes past the file size the capability container
+declares: some shelf label firmware answers one with other memory.
 
 Reads stop at 1,024 NDEF bytes, 40 Type 2 reads or 64 NFC-V blocks. The whole
 probe, both passes together, stops at 120 commands (`MAX_PROBE_EXCHANGES`)
@@ -202,17 +221,25 @@ The **Also try vendor commands** switch, off by default, adds a pass that
 sends `VENDOR_QUERIES` for the tag's family after every documented read. Each
 query comes from a vendor's app or an open-source writer. No standard defines
 it as a read, so its effect on a given tag is unverified. On ISO-DEP, a
-command the tag refuses (not `90 00`) ends its query.
+command the tag refuses (no `90 00`) or leaves unanswered ends its query.
 
 | Query | Family | Bytes | Expected reply | Source |
 |---|---|---|---|---|
 | EZ Sign device information | ISO-DEP | SELECT `D2760000850101`, then `00 D1 00 00 00` | TLVs, then `90 00`: A0 panel geometry and color mode, A1 panel flags, C0 a 10-character serial, C1 a 4-byte device ID. Reports shorten C0 and C1 as they do the UID. | [niw/EPaperNFCSwift](https://github.com/niw/EPaperNFCSwift/blob/ee0440e270ee7f4637a20e4f6e0ee4b58695b5df/Sources/EPaperNFCSwift/Command.swift#L117-L121), [alt-core/nfc-eink](https://github.com/alt-core/nfc-eink/blob/682519f87aa6e422930d0f7a178eaa2d0d9640da/src/nfc_eink/protocol.py#L76-L82) |
+| VidaBay Snap frame information | ISO-DEP | SELECT `D2760000850101`, then `00 4A 00 00 20` with a 32-byte body, zero-padded: the status query `00 00 00 00 01`, then the info read `00 4A 01 00` | Status: the chip ID and cipher type. Info: the firmware name, the panel's width and height, and a 4-byte session value, which reports hide. | [Zamua/inkframe](https://github.com/Zamua/inkframe/blob/773bc2079d12c63d46c22a13c1e3ddba7c53a28e/docs/protocol.md), [greg100795/MagPaper](https://github.com/greg100795/MagPaper/blob/96558df67ad0cb642a02e5ee41eddc16d8b5cc05/PROTOCOL.md) |
+
+The queries go in that order. A tag whose EZ Sign reply decodes gets no other
+vendor's commands. One that leaves a vendor command unanswered still gets the
+next query, because some Snap firmware is silent on `00 D1`. The Snap's
+login, image and refresh commands are never sent. No Snap has been
+read with KegInker yet; the layout is as the two projects document it.
 
 The report decodes an EZ Sign device-information reply per alt-core/nfc-eink
 `parse_device_info` into a section giving the panel's resolution, colors,
 rows per block and any other TLVs raw (never C0 or C1), and names the
 protocol `EZ Sign (ISO-DEP)`; a reply that has data but
-doesn't decode gets a note saying why. A bare refusal (a status word alone),
+doesn't decode gets a note saying why, as does one with an `E0` color table,
+which a six-color panel adds and whose size this decoding would get wrong. A bare refusal (a status word alone),
 which other Type 4 tags give, gets no note.
 
 INS `D1` is WRITE BINARY in ISO/IEC 7816-4; only vendor behavior makes this

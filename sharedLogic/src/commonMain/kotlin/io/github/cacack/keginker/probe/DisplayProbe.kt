@@ -22,6 +22,9 @@ internal const val MAX_NDEF_BYTES = 1_024
 /** Most bytes one Type 4 READ BINARY asks for. */
 private const val TYPE4_CHUNK = 250
 
+/** Most bytes of a Type 4 capability container the probe reads; 15 hold the NDEF file's entry, and each other file adds 8. */
+internal const val MAX_CC_BYTES = 128
+
 /** Most Type 2 READs (16 bytes each) the probe sends. */
 internal const val MAX_TYPE2_READS = 40
 
@@ -296,6 +299,7 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
         okData(ProbeStep.SELECT_CC, selectFile(CC_FILE_ID), "The tag has no capability container.")
         val cc = okData(ProbeStep.READ_CC, readBinary(0, 15), "The capability container couldn't be read.")
         capabilityContainer = cc
+        if (cc.size == 15) capabilityContainer = cc + type4CcRest(cc)
         if (cc.size < 15 || u8(cc, 7) != 0x04 || u8(cc, 8) < 6) stop("The capability container lists no NDEF file.")
         if (u8(cc, 13) != 0x00) stop("The NDEF file isn't readable.")
         val maxRead = (u8(cc, 3) shl 8 or u8(cc, 4)).takeIf { it >= 1 } ?: 15
@@ -304,6 +308,9 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
         val lengthBytes = okData(ProbeStep.READ_NDEF_LENGTH, readBinary(0, 2), "The NDEF length couldn't be read.")
         if (lengthBytes.size < 2) stop("The NDEF length couldn't be read.")
         val length = u8(lengthBytes, 0) shl 8 or u8(lengthBytes, 1)
+        // Never past the file's declared size: some shelf labels answer such a read with other memory.
+        val fileSize = u8(cc, 11) shl 8 or u8(cc, 12)
+        if (length > fileSize - 2) stop("The NDEF length is more than its file holds.")
         val wanted = minOf(length, MAX_NDEF_BYTES)
         var message = ByteArray(0)
         while (message.size < wanted) {
@@ -317,6 +324,23 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
         }
         ndef = parseNdefMessage(message.copyOfRange(0, wanted))
         if (length > wanted) addNote("The NDEF message is $length bytes; only the first $wanted were read.")
+    }
+
+    /**
+     * What a capability container longer than [cc], its first 15 bytes, holds
+     * after them, up to [MAX_CC_BYTES] in all: entries for the vendor's own
+     * files. A refusal ends only this read, since the NDEF file doesn't need it.
+     */
+    private suspend fun type4CcRest(cc: ByteArray): ByteArray {
+        val wanted = minOf(u8(cc, 0) shl 8 or u8(cc, 1), MAX_CC_BYTES) - cc.size
+        val chunk = (u8(cc, 3) shl 8 or u8(cc, 4)).takeIf { it >= 1 } ?: 15
+        var rest = ByteArray(0)
+        while (rest.size < wanted) {
+            val reply = send(ProbeStep.READ_CC, readBinary(cc.size + rest.size, minOf(chunk, wanted - rest.size)))
+            if (!isOk(reply) || reply.size == 2) break
+            rest += reply.copyOfRange(0, reply.size - 2)
+        }
+        return rest
     }
 
     /**
@@ -417,18 +441,26 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
 
     /**
      * Sends the commands of each of [queries], whatever the replies, except
-     * that on ISO-DEP a command refused (not `90 00`) ends its query, since
-     * the commands after it rely on it.
+     * that on ISO-DEP a command refused (no `90 00`) or left unanswered ends
+     * its query, since the commands after it rely on it. The next query's
+     * SELECT then finds out whether the tag is still there. Once a reply
+     * decodes as EZ Sign device information the family is known, so no other
+     * vendor's commands are sent.
      */
     suspend fun vendor(queries: List<VendorQuery>) {
         for (query in queries) {
+            if (deviceInfoReply?.let(::parseEzSignDeviceInfo) is EzSignDeviceInfoParse.Decoded) return
             val first = exchanges.size
             try {
                 for ((index, command) in query.commands.withIndex()) {
                     val step = if (isSelectAid(command)) ProbeStep.SELECT_AID else ProbeStep.VENDOR_QUERY
-                    val reply = send(step, command)
+                    val reply = if (query.kind == TagKind.ISO_DEP && step == ProbeStep.VENDOR_QUERY) {
+                        sendOptional(step, command) ?: break
+                    } else {
+                        send(step, command)
+                    }
                     if (command.contentEquals(DEVICE_INFO)) deviceInfoReply = reply
-                    if (query.kind == TagKind.ISO_DEP && index < query.commands.lastIndex && !isOk(reply)) break
+                    if (query.kind == TagKind.ISO_DEP && index < query.commands.lastIndex && !carriesOk(reply)) break
                 }
             } finally {
                 if (exchanges.size > first) vendorQueriesSent++
@@ -484,8 +516,12 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
     }
 }
 
-private fun isOk(reply: ByteArray) =
+internal fun isOk(reply: ByteArray) =
     reply.size >= 2 && reply[reply.size - 2] == 0x90.toByte() && reply[reply.size - 1] == 0x00.toByte()
+
+/** Whether [reply] has `90 00` last, where ISO 7816 puts it, or first, where a VidaBay Snap may. */
+private fun carriesOk(reply: ByteArray) =
+    isOk(reply) || (reply.size >= 2 && reply[0] == 0x90.toByte() && reply[1] == 0x00.toByte())
 
 /** Whether an ISO/IEC 15693-3 reply's error flag is clear. */
 private fun isNfcVOk(reply: ByteArray) = reply.isNotEmpty() && u8(reply, 0) and 0x01 == 0

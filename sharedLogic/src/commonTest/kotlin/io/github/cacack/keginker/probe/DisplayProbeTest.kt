@@ -66,6 +66,30 @@ class DisplayProbeTest {
     }
 
     @Test
+    fun type4ReadsTheWholeCapabilityContainer() = runTest {
+        // A vendor's own file, E105, which only a key can read.
+        val extra = bytes(0x05, 0x06, 0xE1, 0x05, 0x00, 0x80, 0x82, 0x83)
+
+        val result = probeDisplay(isoDep(Type4Tag(launcherRecord("x"), maxRead = 5, ccExtra = extra)))
+
+        val cc = assertNotNull(result.capabilityContainer)
+        assertEquals(23, cc.size)
+        assertContentEquals(extra, cc.copyOfRange(15, 23))
+        assertEquals(1, assertNotNull(result.ndef).records.size, "The NDEF message is still read")
+    }
+
+    @Test
+    fun type4NeverReadsPastTheDeclaredFileSize() = runTest {
+        val tag = Type4Tag(ndefRecord(2, "x/y", ByteArray(200)), fileSize = 100)
+
+        val result = probeDisplay(isoDep(tag))
+
+        assertNull(result.ndef)
+        assertEquals("The NDEF length is more than its file holds.", result.note)
+        assertEquals(ProbeStep.READ_NDEF_LENGTH, result.exchanges.last().step)
+    }
+
+    @Test
     fun type4StopsAtTheReadLimitAndSaysSo() = runTest {
         val tag = Type4Tag(ndefRecord(2, "x/y", ByteArray(3_000)))
 
@@ -311,16 +335,15 @@ class DisplayProbeTest {
 
     @Test
     fun aRefusedSelectEndsItsVendorQuery() = runTest {
-        // Without the NDEF application, the EZ Sign query's SELECT is refused, so its D1 isn't sent.
+        // Without the NDEF application, each query's SELECT is refused, so nothing after it is sent.
         val tag = Type4Tag(ByteArray(0), hasNdefApp = false)
 
         val result = probeDisplay(isoDep(tag), vendorQueries = true)
 
         val vendor = result.exchanges.filter { it.pass == ProbePass.VENDOR }
-        assertEquals(listOf(selectAid(NDEF_APPLICATION_AID).toList()), vendor.map { it.command.toList() })
-        assertEquals(listOf(ProbeStep.SELECT_AID), vendor.map { it.step }, "A vendor query's SELECT is labeled as one")
-        assertTrue(tag.sent.none { it.contentEquals(DEVICE_INFO) })
-        assertEquals(1, result.vendorQueriesSent)
+        assertEquals(List(2) { selectAid(NDEF_APPLICATION_AID).toList() }, vendor.map { it.command.toList() })
+        assertEquals(List(2) { ProbeStep.SELECT_AID }, vendor.map { it.step }, "A vendor query's SELECT is labeled as one")
+        assertEquals(2, result.vendorQueriesSent)
     }
 
     @Test
@@ -459,8 +482,49 @@ class DisplayProbeTest {
         val vendor = result.exchanges.filter { it.pass == ProbePass.VENDOR }
         assertEquals(listOf(selectAid(NDEF_APPLICATION_AID), DEVICE_INFO).map { it.toList() }, vendor.map { it.command.toList() })
         assertContentEquals(EZ_SIGN_DEVICE_INFO + OK_REPLY, vendor.last().reply)
-        assertEquals(1, result.vendorQueriesListed)
+        assertEquals(2, result.vendorQueriesListed)
+        assertEquals(1, result.vendorQueriesSent, "A decoded EZ Sign tag gets no other vendor's commands")
         assertEquals(1, assertNotNull(result.ndef).records.size)
+    }
+
+    private val select = selectAid(NDEF_APPLICATION_AID)
+
+    private fun vendorCommands(result: ProbeResult) =
+        result.exchanges.filter { it.pass == ProbePass.VENDOR }.map { it.command.toList() }
+
+    @Test
+    fun aTagThatRefusesTheEzSignQueryGetsTheVidaBayReads() = runTest {
+        val tag = Type4Tag(launcherRecord("x"), vidaBayStatus = VIDABAY_STATUS_REPLY, vidaBayInfo = VIDABAY_INFO_REPLY)
+
+        val result = probeDisplay(isoDep(tag), vendorQueries = true)
+
+        assertEquals(listOf(select, DEVICE_INFO, select, VIDABAY_STATUS, VIDABAY_INFO).map { it.toList() }, vendorCommands(result))
+        assertContentEquals(VIDABAY_INFO_REPLY, result.exchanges.last().reply)
+        assertNull(result.note)
+    }
+
+    @Test
+    fun aRefusedVidaBayStatusEndsItsQuery() = runTest {
+        val result = probeDisplay(isoDep(Type4Tag(launcherRecord("x"))), vendorQueries = true)
+
+        assertEquals(listOf(select, DEVICE_INFO, select, VIDABAY_STATUS).map { it.toList() }, vendorCommands(result))
+    }
+
+    @Test
+    fun aTagSilentOnTheEzSignQueryStillGetsTheVidaBayReads() = runTest {
+        // Zamua/inkframe reports Snap firmware that leaves D1 unanswered.
+        val tag = Type4Tag(launcherRecord("x"), vidaBayStatus = VIDABAY_STATUS_REPLY, vidaBayInfo = VIDABAY_INFO_REPLY)
+
+        val result = probeDisplay(isoDep(silentOn(DEVICE_INFO, tag)), vendorQueries = true)
+
+        assertContentEquals(VIDABAY_INFO_REPLY, result.exchanges.last().reply)
+        assertEquals("The tag didn't answer VENDOR_QUERY.", result.note)
+    }
+
+    @Test
+    fun theVidaBayCommandsAreTheDocumentedReads() {
+        assertContentEquals(bytes(0x00, 0x4A, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x01) + ByteArray(27), VIDABAY_STATUS)
+        assertContentEquals(bytes(0x00, 0x4A, 0x00, 0x00, 0x20, 0x00, 0x4A, 0x01, 0x00) + ByteArray(28), VIDABAY_INFO)
     }
 
     @Test

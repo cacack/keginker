@@ -77,19 +77,26 @@ private val NAK = bytes(0x00)
 /**
  * A Type 4 tag with the NDEF application, a capability container allowing
  * reads of [maxRead] bytes, and an NDEF file holding [message]. It answers
- * [DEVICE_INFO] with [deviceInfo], or "instruction not supported" when null.
+ * [DEVICE_INFO] with [deviceInfo], and [VIDABAY_STATUS] and [VIDABAY_INFO]
+ * with [vidaBayStatus] and [vidaBayInfo], or "instruction not supported" when null.
  */
 internal class Type4Tag(
     message: ByteArray,
     private val maxRead: Int = 0xFF,
     private val hasNdefApp: Boolean = true,
     private val deviceInfo: ByteArray? = null,
+    private val vidaBayStatus: ByteArray? = null,
+    private val vidaBayInfo: ByteArray? = null,
+    /** File entries after the NDEF file's in the capability container. */
+    ccExtra: ByteArray = ByteArray(0),
+    /** The NDEF file size the capability container declares. */
+    fileSize: Int = 0x1000,
 ) : ProbeTag() {
     private val ndefFile = bytes(message.size shr 8, message.size and 0xFF) + message
     private val cc = bytes(
-        0x00, 0x0F, 0x20, maxRead shr 8, maxRead and 0xFF, 0x00, 0xFF,
-        0x04, 0x06, 0xE1, 0x04, 0x10, 0x00, 0x00, 0xFF,
-    )
+        0x00, 0x0F + ccExtra.size, 0x20, maxRead shr 8, maxRead and 0xFF, 0x00, 0xFF,
+        0x04, 0x06, 0xE1, 0x04, fileSize shr 8, fileSize and 0xFF, 0x00, 0xFF,
+    ) + ccExtra
     private var applicationSelected = false
     private var selected: ByteArray? = null
 
@@ -112,6 +119,8 @@ internal class Type4Tag(
                 if (selected != null) OK else FILE_NOT_FOUND
             }
             command.contentEquals(DEVICE_INFO) -> deviceInfo?.let { it + OK } ?: INS_NOT_SUPPORTED
+            command.contentEquals(VIDABAY_STATUS) -> vidaBayStatus ?: INS_NOT_SUPPORTED
+            command.contentEquals(VIDABAY_INFO) -> vidaBayInfo ?: INS_NOT_SUPPORTED
             else -> {
                 val file = selected ?: return FILE_NOT_FOUND
                 val offset = c[2] shl 8 or c[3]
@@ -181,6 +190,16 @@ val EZ_SIGN_29_DEVICE_INFO = bytes(0xA0, 0x07, 0xF0, 0x07, 0x20, 0x02, 0x50, 0x0
 
 /** A 4.2" EZ Sign panel's [DEVICE_INFO] reply data: 4 colors, native 400 × 300. */
 val EZ_SIGN_42_DEVICE_INFO = bytes(0xA0, 0x07, 0xF0, 0x07, 0x20, 0x02, 0x58, 0x01, 0x90) + ezSignTlvsAfter(0x08)
+
+/** A VidaBay Snap's [VIDABAY_STATUS] reply, laid out as Zamua/inkframe documents it, with a made-up chip ID. */
+val VIDABAY_STATUS_REPLY = bytes(0x90, 0x00, 0x90, 0x00, 0x12, 0x34, 0x00, 0x00, 0x90, 0x00)
+
+/** A made-up session value for [VIDABAY_INFO_REPLY]. */
+val VIDABAY_SESSION = bytes(0xDE, 0xAD, 0x5E, 0x55)
+
+/** A VidaBay Snap's [VIDABAY_INFO] reply, ending in [VIDABAY_SESSION]: firmware SN3H-G-31-V100, 400 × 300 so the sides differ. */
+val VIDABAY_INFO_REPLY = bytes(0x90, 0x00, 0x90, 0x00, 0x01, 0x00, 0x03, 0x00) + "SN3H-G-31-V100".encodeToByteArray() +
+    bytes(0x02, 0x01, 0x90, 0x01, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x00) + VIDABAY_SESSION
 
 /** An NTAG213's GET_VERSION reply: NXP, NTAG, 50 pF, version 1.0, 128 to 256 bytes, ISO 14443-3. */
 val NTAG213_VERSION = bytes(0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x0F, 0x03)

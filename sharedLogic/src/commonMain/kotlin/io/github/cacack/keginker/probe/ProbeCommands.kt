@@ -85,6 +85,20 @@ internal class VendorQuery(val name: String, val kind: TagKind, val commands: Li
  */
 internal val DEVICE_INFO = bytes(0x00, 0xD1, 0x00, 0x00, 0x00)
 
+/** A VidaBay Snap command: INS 4A with a 32-byte body, [start] then zeros. */
+private fun vidaBayCommand(vararg start: Int): ByteArray =
+    bytes(0x00, 0x4A, 0x00, 0x00, 0x20) + bytes(*start) + ByteArray(32 - start.size)
+
+/** VidaBay Snap status query, which its apps send first: the chip ID and cipher type. */
+internal val VIDABAY_STATUS = vidaBayCommand(0x00, 0x00, 0x00, 0x00, 0x01)
+
+/**
+ * VidaBay Snap info read: the firmware name, the panel's width and height,
+ * and a session value that later commands (which the probe never sends) carry.
+ * Reports hide the session value. See [parseVidaBayInfo].
+ */
+internal val VIDABAY_INFO = vidaBayCommand(0x00, 0x4A, 0x01, 0x00)
+
 /**
  * The vendor pass's queries, in the order it sends them. A getter, so each
  * caller gets fresh command arrays it can't change for the next. A query for
@@ -101,6 +115,16 @@ internal val VENDOR_QUERIES: List<VendorQuery> get() = listOf(
             "ee0440e270ee7f4637a20e4f6e0ee4b58695b5df/Sources/EPaperNFCSwift/Command.swift#L117-L121; " +
             "alt-core/nfc-eink https://github.com/alt-core/nfc-eink/blob/" +
             "682519f87aa6e422930d0f7a178eaa2d0d9640da/src/nfc_eink/protocol.py#L76-L82",
+    ),
+    VendorQuery(
+        name = "VidaBay Snap frame information",
+        kind = TagKind.ISO_DEP,
+        // Only the two reads that open every operation; the login, image and refresh commands are never sent.
+        commands = listOf(selectAid(NDEF_APPLICATION_AID), VIDABAY_STATUS.copyOf(), VIDABAY_INFO.copyOf()),
+        source = "Zamua/inkframe https://github.com/Zamua/inkframe/blob/" +
+            "773bc2079d12c63d46c22a13c1e3ddba7c53a28e/docs/protocol.md; " +
+            "greg100795/MagPaper https://github.com/greg100795/MagPaper/blob/" +
+            "96558df67ad0cb642a02e5ee41eddc16d8b5cc05/PROTOCOL.md",
     ),
 )
 

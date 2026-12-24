@@ -66,6 +66,91 @@ class DisplayProbeTest {
     }
 
     @Test
+    fun type4ReadsTheWholeCapabilityContainer() = runTest {
+        // A vendor's own file, E105, which only a key can read.
+        val extra = bytes(0x05, 0x06, 0xE1, 0x05, 0x00, 0x80, 0x82, 0x83)
+
+        val result = probeDisplay(isoDep(Type4Tag(launcherRecord("x"), maxRead = 5, ccExtra = extra)))
+
+        val cc = assertNotNull(result.capabilityContainer)
+        assertEquals(23, cc.size)
+        assertContentEquals(extra, cc.copyOfRange(15, 23))
+        assertEquals(1, assertNotNull(result.ndef).records.size, "The NDEF message is still read")
+    }
+
+    private fun type4From(uidStart: Int, tag: Transport) =
+        classifyIsoDepTag(TagInfo(listOf("IsoDep"), bytes(uidStart, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66))) { tag }
+
+    private val chipSteps = setOf(ProbeStep.GET_VERSION, ProbeStep.SELECT_SYSTEM_FILE, ProbeStep.READ_SYSTEM_FILE)
+
+    private fun chipReads(result: ProbeResult) = result.exchanges.filter { it.step in chipSteps }.map { it.command.toList() }
+
+    @Test
+    fun anNxpChipIsAskedForEveryFrameOfItsVersion() = runTest {
+        val tag = Type4Tag(launcherRecord("x"), versionFrames = ntag424Frames(ByteArray(7)))
+
+        val result = probeDisplay(type4From(0x04, tag))
+
+        assertEquals(listOf(WRAPPED_GET_VERSION, NEXT_FRAME, NEXT_FRAME).map { it.toList() }, chipReads(result))
+        assertNull(result.note)
+    }
+
+    @Test
+    fun aRefusedVersionIsNotAskedForMoreFrames() = runTest {
+        val result = probeDisplay(type4From(0x04, Type4Tag(launcherRecord("x"))))
+
+        assertEquals(listOf(WRAPPED_GET_VERSION.toList()), chipReads(result))
+    }
+
+    @Test
+    fun anStChipIsAskedForItsSystemFile() = runTest {
+        val tag = Type4Tag(launcherRecord("x"), systemFile = st25taSystemFile(ByteArray(7)))
+
+        val result = probeDisplay(type4From(0x02, tag))
+
+        assertEquals(listOf(selectFile(ST_SYSTEM_FILE_ID), readBinary(0, 18)).map { it.toList() }, chipReads(result))
+    }
+
+    @Test
+    fun aMakersReadsGoToNoOtherChip() = runTest {
+        // Fudan, and Waveshare's ASCII UID.
+        listOf(0x1D, 0x57).forEach { uidStart ->
+            assertEquals(emptyList(), chipReads(probeDisplay(type4From(uidStart, Type4Tag(launcherRecord("x"))))))
+        }
+    }
+
+    @Test
+    fun aLargeNfcVTagGivesItsSizeInTheExtendedSystemInformation() = runTest {
+        val tag = NfcVTag(type5Memory(ndefTlv(launcherRecord("x")), size = 512), declaredBlocks = 512, largeMemory = true)
+
+        val result = probeDisplay(nfcV(tag))
+
+        val info = assertNotNull(result.systemInfo)
+        assertEquals(listOf<Int?>(512, 4, 0x26), listOf(info.blockCount, info.blockSize, info.icReference))
+        assertEquals(1, tag.sent.count { it.contentEquals(GET_EXTENDED_SYSTEM_INFO) })
+    }
+
+    @Test
+    fun anNfcVTagThatGaveItsSizeIsNotAskedAgain() = runTest {
+        val tag = NfcVTag(type5Memory(ndefTlv(launcherRecord("x"))))
+
+        probeDisplay(nfcV(tag))
+
+        assertTrue(tag.sent.none { it.contentEquals(GET_EXTENDED_SYSTEM_INFO) })
+    }
+
+    @Test
+    fun type4NeverReadsPastTheDeclaredFileSize() = runTest {
+        val tag = Type4Tag(ndefRecord(2, "x/y", ByteArray(200)), fileSize = 100)
+
+        val result = probeDisplay(isoDep(tag))
+
+        assertNull(result.ndef)
+        assertEquals("The NDEF length is more than its file holds.", result.note)
+        assertTrue(result.exchanges.none { it.step == ProbeStep.READ_NDEF })
+    }
+
+    @Test
     fun type4StopsAtTheReadLimitAndSaysSo() = runTest {
         val tag = Type4Tag(ndefRecord(2, "x/y", ByteArray(3_000)))
 
@@ -80,7 +165,8 @@ class DisplayProbeTest {
     fun type4WithoutTheNdefApplicationGetsOnlyTheSelect() = runTest {
         val tag = Type4Tag(ByteArray(0), hasNdefApp = false)
 
-        val result = probeDisplay(isoDep(tag))
+        // An ST chip: its system file is in the NDEF application, so it isn't asked for either.
+        val result = probeDisplay(type4From(0x02, tag))
 
         assertEquals(PROBE_AIDS.size, tag.sent.size)
         assertTrue(result.acceptedAids.isEmpty())
@@ -311,16 +397,15 @@ class DisplayProbeTest {
 
     @Test
     fun aRefusedSelectEndsItsVendorQuery() = runTest {
-        // Without the NDEF application, the EZ Sign query's SELECT is refused, so its D1 isn't sent.
+        // Without the NDEF application, each query's SELECT is refused, so nothing after it is sent.
         val tag = Type4Tag(ByteArray(0), hasNdefApp = false)
 
         val result = probeDisplay(isoDep(tag), vendorQueries = true)
 
         val vendor = result.exchanges.filter { it.pass == ProbePass.VENDOR }
-        assertEquals(listOf(selectAid(NDEF_APPLICATION_AID).toList()), vendor.map { it.command.toList() })
-        assertEquals(listOf(ProbeStep.SELECT_AID), vendor.map { it.step }, "A vendor query's SELECT is labeled as one")
-        assertTrue(tag.sent.none { it.contentEquals(DEVICE_INFO) })
-        assertEquals(1, result.vendorQueriesSent)
+        assertEquals(List(2) { selectAid(NDEF_APPLICATION_AID).toList() }, vendor.map { it.command.toList() })
+        assertEquals(List(2) { ProbeStep.SELECT_AID }, vendor.map { it.step }, "A vendor query's SELECT is labeled as one")
+        assertEquals(2, result.vendorQueriesSent)
     }
 
     @Test
@@ -459,8 +544,49 @@ class DisplayProbeTest {
         val vendor = result.exchanges.filter { it.pass == ProbePass.VENDOR }
         assertEquals(listOf(selectAid(NDEF_APPLICATION_AID), DEVICE_INFO).map { it.toList() }, vendor.map { it.command.toList() })
         assertContentEquals(EZ_SIGN_DEVICE_INFO + OK_REPLY, vendor.last().reply)
-        assertEquals(1, result.vendorQueriesListed)
+        assertEquals(2, result.vendorQueriesListed)
+        assertEquals(1, result.vendorQueriesSent, "A decoded EZ Sign tag gets no other vendor's commands")
         assertEquals(1, assertNotNull(result.ndef).records.size)
+    }
+
+    private val select = selectAid(NDEF_APPLICATION_AID)
+
+    private fun vendorCommands(result: ProbeResult) =
+        result.exchanges.filter { it.pass == ProbePass.VENDOR }.map { it.command.toList() }
+
+    @Test
+    fun aTagThatRefusesTheEzSignQueryGetsTheVidaBayReads() = runTest {
+        val tag = Type4Tag(launcherRecord("x"), vidaBayStatus = VIDABAY_STATUS_REPLY, vidaBayInfo = VIDABAY_INFO_REPLY)
+
+        val result = probeDisplay(isoDep(tag), vendorQueries = true)
+
+        assertEquals(listOf(select, DEVICE_INFO, select, VIDABAY_STATUS, VIDABAY_INFO).map { it.toList() }, vendorCommands(result))
+        assertContentEquals(VIDABAY_INFO_REPLY, result.exchanges.last().reply)
+        assertNull(result.note)
+    }
+
+    @Test
+    fun aRefusedVidaBayStatusEndsItsQuery() = runTest {
+        val result = probeDisplay(isoDep(Type4Tag(launcherRecord("x"))), vendorQueries = true)
+
+        assertEquals(listOf(select, DEVICE_INFO, select, VIDABAY_STATUS).map { it.toList() }, vendorCommands(result))
+    }
+
+    @Test
+    fun aTagSilentOnTheEzSignQueryStillGetsTheVidaBayReads() = runTest {
+        // Zamua/inkframe reports Snap firmware that leaves D1 unanswered.
+        val tag = Type4Tag(launcherRecord("x"), vidaBayStatus = VIDABAY_STATUS_REPLY, vidaBayInfo = VIDABAY_INFO_REPLY)
+
+        val result = probeDisplay(isoDep(silentOn(DEVICE_INFO, tag)), vendorQueries = true)
+
+        assertContentEquals(VIDABAY_INFO_REPLY, result.exchanges.last().reply)
+        assertEquals("The tag didn't answer VENDOR_QUERY.", result.note)
+    }
+
+    @Test
+    fun theVidaBayCommandsAreTheDocumentedReads() {
+        assertContentEquals(bytes(0x00, 0x4A, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x01) + ByteArray(27), VIDABAY_STATUS)
+        assertContentEquals(bytes(0x00, 0x4A, 0x00, 0x00, 0x20, 0x00, 0x4A, 0x01, 0x00) + ByteArray(28), VIDABAY_INFO)
     }
 
     @Test

@@ -15,6 +15,9 @@ fun isReadOnly(command: ByteArray): Boolean {
         c == listOf(0x60) -> true
         c == listOf(0x3C, 0x00) -> true
         c == listOf(0x02, 0x2B) -> true
+        c == listOf(0x02, 0x3B, 0x3F) -> true
+        c == listOf(0x90, 0x60, 0x00, 0x00, 0x00) -> true
+        c == listOf(0x90, 0xAF, 0x00, 0x00, 0x00) -> true
         c.size == 3 && c[0] == 0x02 && c[1] == 0x20 -> true
         c.size == 5 && c[0] == 0x00 && c[1] == 0xB0 -> true
         c.size >= 5 && c[0] == 0x00 && c[1] == 0xA4 && c[2] == 0x04 && c[3] == 0x00 && c.size == 6 + c[4] -> true
@@ -30,7 +33,7 @@ internal fun isVendorQuery(command: ByteArray, queries: List<VendorQuery> = VEND
 /** Vendor queries for the tests, since [VENDOR_QUERIES] covers ISO-DEP only: two for NFC-A, one each for ISO-DEP and NFC-V. */
 internal val TEST_VENDOR_QUERIES = listOf(
     VendorQuery("Test info", TagKind.NFC_A, listOf(bytes(0xF0, 0xDF, 0x00, 0x00, 0x01), bytes(0xF0, 0xD9)), "test"),
-    VendorQuery("Test ISO-DEP", TagKind.ISO_DEP, listOf(bytes(0x90, 0x60, 0x00, 0x00, 0x00)), "test"),
+    VendorQuery("Test ISO-DEP", TagKind.ISO_DEP, listOf(bytes(0x90, 0xF5, 0x00, 0x00, 0x00)), "test"),
     VendorQuery("Test NFC-V", TagKind.NFC_V, listOf(bytes(0x02, 0xAB, 0x04)), "test"),
 )
 
@@ -77,21 +80,33 @@ private val NAK = bytes(0x00)
 /**
  * A Type 4 tag with the NDEF application, a capability container allowing
  * reads of [maxRead] bytes, and an NDEF file holding [message]. It answers
- * [DEVICE_INFO] with [deviceInfo], or "instruction not supported" when null.
+ * [DEVICE_INFO] with [deviceInfo], and [VIDABAY_STATUS] and [VIDABAY_INFO]
+ * with [vidaBayStatus] and [vidaBayInfo], or "instruction not supported" when null.
  */
 internal class Type4Tag(
     message: ByteArray,
     private val maxRead: Int = 0xFF,
     private val hasNdefApp: Boolean = true,
     private val deviceInfo: ByteArray? = null,
+    private val vidaBayStatus: ByteArray? = null,
+    private val vidaBayInfo: ByteArray? = null,
+    /** File entries after the NDEF file's in the capability container. */
+    ccExtra: ByteArray = ByteArray(0),
+    /** The NDEF file size the capability container declares. */
+    fileSize: Int = 0x1000,
+    /** What it answers NXP's wrapped GetVersion with, frame by frame; "class not supported" when empty. */
+    private val versionFrames: List<ByteArray> = emptyList(),
+    /** ST's system file, if it has one. */
+    private val systemFile: ByteArray? = null,
 ) : ProbeTag() {
     private val ndefFile = bytes(message.size shr 8, message.size and 0xFF) + message
     private val cc = bytes(
-        0x00, 0x0F, 0x20, maxRead shr 8, maxRead and 0xFF, 0x00, 0xFF,
-        0x04, 0x06, 0xE1, 0x04, 0x10, 0x00, 0x00, 0xFF,
-    )
+        0x00, 0x0F + ccExtra.size, 0x20, maxRead shr 8, maxRead and 0xFF, 0x00, 0xFF,
+        0x04, 0x06, 0xE1, 0x04, fileSize shr 8, fileSize and 0xFF, 0x00, 0xFF,
+    ) + ccExtra
     private var applicationSelected = false
     private var selected: ByteArray? = null
+    private var frame = 0
 
     override fun reply(command: ByteArray): ByteArray {
         val c = command.map { it.toInt() and 0xFF }
@@ -107,11 +122,18 @@ internal class Type4Tag(
                     !applicationSelected -> null
                     id == 0xE103 -> cc
                     id == 0xE104 -> ndefFile
+                    id == 0xE101 -> systemFile
                     else -> null
                 }
                 if (selected != null) OK else FILE_NOT_FOUND
             }
             command.contentEquals(DEVICE_INFO) -> deviceInfo?.let { it + OK } ?: INS_NOT_SUPPORTED
+            c[0] == 0x90 -> {
+                if (c[1] == 0x60) frame = 0
+                versionFrames.getOrNull(frame++) ?: bytes(0x6E, 0x00)
+            }
+            command.contentEquals(VIDABAY_STATUS) -> vidaBayStatus ?: INS_NOT_SUPPORTED
+            command.contentEquals(VIDABAY_INFO) -> vidaBayInfo ?: INS_NOT_SUPPORTED
             else -> {
                 val file = selected ?: return FILE_NOT_FOUND
                 val offset = c[2] shl 8 or c[3]
@@ -182,8 +204,29 @@ val EZ_SIGN_29_DEVICE_INFO = bytes(0xA0, 0x07, 0xF0, 0x07, 0x20, 0x02, 0x50, 0x0
 /** A 4.2" EZ Sign panel's [DEVICE_INFO] reply data: 4 colors, native 400 × 300. */
 val EZ_SIGN_42_DEVICE_INFO = bytes(0xA0, 0x07, 0xF0, 0x07, 0x20, 0x02, 0x58, 0x01, 0x90) + ezSignTlvsAfter(0x08)
 
+/** A VidaBay Snap's [VIDABAY_STATUS] reply, laid out as Zamua/inkframe documents it, with a made-up chip ID. */
+val VIDABAY_STATUS_REPLY = bytes(0x90, 0x00, 0x90, 0x00, 0x12, 0x34, 0x00, 0x00, 0x90, 0x00)
+
+/** A made-up session value for [VIDABAY_INFO_REPLY]. */
+val VIDABAY_SESSION = bytes(0xDE, 0xAD, 0x5E, 0x55)
+
+/** A VidaBay Snap's [VIDABAY_INFO] reply, ending in [VIDABAY_SESSION]: firmware SN3H-G-31-V100, 400 × 300 so the sides differ. */
+val VIDABAY_INFO_REPLY = bytes(0x90, 0x00, 0x90, 0x00, 0x01, 0x00, 0x03, 0x00) + "SN3H-G-31-V100".encodeToByteArray() +
+    bytes(0x02, 0x01, 0x90, 0x01, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x00) + VIDABAY_SESSION
+
 /** An NTAG213's GET_VERSION reply: NXP, NTAG, 50 pF, version 1.0, 128 to 256 bytes, ISO 14443-3. */
 val NTAG213_VERSION = bytes(0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x0F, 0x03)
+
+/** An NTAG 424 DNA's wrapped GetVersion frames, the last with the UID [uid] and made-up production data. */
+fun ntag424Frames(uid: ByteArray) = listOf(
+    bytes(0x04, 0x04, 0x02, 0x30, 0x00, 0x11, 0x05, 0x91, 0xAF),
+    bytes(0x04, 0x04, 0x02, 0x01, 0x02, 0x11, 0x05, 0x91, 0xAF),
+    uid + bytes(0xCF, 0x39, 0xD4, 0x49, 0x80, 0x34, 0x20, 0x91, 0x00),
+)
+
+/** An ST25TA64K's system file holding [uid], with a made-up event counter. */
+fun st25taSystemFile(uid: ByteArray) =
+    bytes(0x00, 0x12, 0x01, 0x00, 0x77, 0x66, 0x55, 0x00) + uid + bytes(0x1F, 0xFF, 0xC4)
 
 /** An NFC-V UID as it's written, most significant byte (always E0) first. */
 val NFCV_UID = bytes(0xE0, 0x04, 0x01, 0x50, 0x12, 0x34, 0x56, 0x78)
@@ -198,12 +241,19 @@ internal class NfcVTag(
     private val blockSize: Int = 4,
     private val declaredBlocks: Int = memory.size / blockSize,
     private val answersSystemInfo: Boolean = true,
+    /** Whether the plain system information leaves the memory size out, as on tags with more than 256 blocks. */
+    private val largeMemory: Boolean = false,
     vendorQueries: List<VendorQuery> = VENDOR_QUERIES,
 ) : ProbeTag(vendorQueries) {
     override fun reply(command: ByteArray): ByteArray {
         val c = command.map { it.toInt() and 0xFF }
         return when {
             // Flags; info flags (DSFID, AFI, memory size, IC reference); the UID, least significant byte first; then each field.
+            c[1] == 0x2B && answersSystemInfo && largeMemory ->
+                bytes(0x00, 0x0B) + NFCV_UID.reversedArray() + bytes(0x00, 0x00, 0x26)
+            c[1] == 0x3B && largeMemory ->
+                bytes(0x00, 0x2F) + NFCV_UID.reversedArray() +
+                    bytes(0x00, 0x00, declaredBlocks - 1 and 0xFF, declaredBlocks - 1 shr 8, blockSize - 1, 0x26, 0x3F, 0xCF, 0x3F, 0x03)
             c[1] == 0x2B && answersSystemInfo ->
                 bytes(0x00, 0x0F) + NFCV_UID.reversedArray() + bytes(0x00, 0x00, declaredBlocks - 1, blockSize - 1, 0x01)
             c[1] == 0x20 && (c[2] + 1) * blockSize <= memory.size ->

@@ -99,6 +99,15 @@ class EzSignDeviceInfoTest {
     }
 
     @Test
+    fun aSixColorPanelIsNotTakenForAFourColorOne() {
+        // The Tapmora 4" reply in donny/inkytap's notes, without its C1 ID.
+        val reply = bytes(0xA0, 0x07, 0xF0, 0x07, 0x60, 0x01, 0x90, 0x01, 0x30) +
+            bytes(0xE0, 0x0E, 0x46, 0xE0, 0x00, 0x80, 0x01, 0x81, 0x02, 0x83, 0x03, 0x82, 0x05, 0x86, 0x07, 0x85) + OK
+
+        assertEquals("it has an E0 color table, as six-color panels do, which KegInker can't decode yet", reason(reply))
+    }
+
+    @Test
     fun aTruncatedTlvIsNotDecoded() {
         // The C0 claims 10 bytes; 4 follow.
         val reply = bytes(0xA0, 0x07, 0xF0, 0x07, 0x20, 0x02, 0x58, 0x01, 0x90, 0xC0, 0x0A) + MADE_UP_SERIAL.copyOfRange(0, 4) + OK

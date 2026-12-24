@@ -2,9 +2,9 @@
 
 ## Mission
 
-Keep every tap handle showing what's pouring. KegInker writes labels to
-battery-free NFC e-paper tags on keg tap handles from a phone: pick the beer,
-see exactly how the label will look, tap, and trust that it worked. The
+Keep every tap handle showing what's pouring. KegInker writes labels to NFC
+e-paper tags on keg tap handles from a phone: pick the beer, see exactly how
+the label will look, tap, and trust that it worked. The
 app earns trust the same way: its code, permissions and releases are open to
 inspection.
 
@@ -34,6 +34,9 @@ way can still write any image to them.
 5. **Displays that fit a tap handle, over display count.** Support the NFC
    e-paper panels that suit tap handles, across vendors, behind one
    consistent flow. Add a panel when tap-handle users need it.
+6. **Inspect any NFC e-paper display.** **Report a display** identifies as
+   much as it safely can about whatever it's held to, whether or not KegInker
+   can write to it.
 
 ## Non-goals
 
@@ -41,8 +44,8 @@ Where we put our effort instead; other uses keep working as they do today.
 
 - Labels made on the phone. Content comes from the user, not from weather,
   calendars, feeds or anything else fetched over a network.
-- Tags powered by the phone's NFC field, rather than battery-powered or
-  Bluetooth electronic shelf labels.
+- Displays written over NFC, whether the phone's field or a battery powers
+  them. Writing over Bluetooth is left to other tools.
 - Light composition: text, templates, crop and rotate. Full drawing is left
   to graphics apps.
 - Everything stays on the phone, with no cloud sync, accounts or sharing

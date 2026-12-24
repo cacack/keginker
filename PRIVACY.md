@@ -53,7 +53,7 @@ the start of its ID and of its originality signature, its NDEF records (such
 as the vendor app it names), and the read commands sent to it with its
 replies. With **Also try vendor commands** turned on, it also holds the
 vendor queries and their replies, which show only the start of a display's
-serial number and device ID. If you choose **Test writes** and start them,
+serial number and device ID and hide its session value. If you choose **Test writes** and start them,
 it also holds your answers about each test pattern, how long each refresh
 took, and the commands sent, with no image data. It's kept, shown and shared
 the same way.

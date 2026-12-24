@@ -23,6 +23,14 @@ private const val PANEL_TLV = 0xA0
 private const val PANEL_TLV_BYTES = 7
 
 /**
+ * The color table TLV a six-color panel adds. Its A0 gives a 4-color mode and
+ * one image slot's size, not the panel's, so decoding it as EZ Sign would get
+ * both wrong and offer test writes that don't fit (donny/inkytap,
+ * docs/nfc-protocol-notes.md, commit 8db7d16, on the Tapmora 4").
+ */
+private const val COLOR_TABLE_TLV = 0xE0
+
+/**
  * Most pixels a decoded panel may have. Real EZ Sign panels top out well
  * under 1 million pixels, so a reply that claims more is garbled; its test
  * patterns would cost more memory than a phone should spend on them.
@@ -80,6 +88,7 @@ fun parseEzSignDeviceInfo(reply: ByteArray): EzSignDeviceInfoParse {
     val values = linkedMapOf<Int, ByteArray>()
     // A repeated tag keeps its last value, as alt-core does.
     for (tlv in tlvs) values[tlv.tag] = reply.copyOfRange(tlv.valueStart, tlv.valueEnd)
+    if (COLOR_TABLE_TLV in values) return fail("it has an E0 color table, as six-color panels do, which KegInker can't decode yet")
     val a0 = values[PANEL_TLV] ?: return fail("it has no A0 TLV")
     if (a0.size < PANEL_TLV_BYTES) return fail("its A0 TLV is ${a0.size} bytes, not $PANEL_TLV_BYTES")
     fun u8(index: Int) = a0[index].toInt() and 0xFF

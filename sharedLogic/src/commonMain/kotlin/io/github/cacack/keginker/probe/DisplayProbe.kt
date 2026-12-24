@@ -6,9 +6,12 @@ import io.github.cacack.keginker.ezsign.EzSignDeviceInfoParse
 import io.github.cacack.keginker.ezsign.parseEzSignDeviceInfo
 import io.github.cacack.keginker.nfc.EZ_SIGN_PROTOCOL_NAME
 import io.github.cacack.keginker.nfc.FoundTag
+import io.github.cacack.keginker.nfc.NXP
+import io.github.cacack.keginker.nfc.ST
 import io.github.cacack.keginker.nfc.TagInfo
 import io.github.cacack.keginker.nfc.TagKind
 import io.github.cacack.keginker.nfc.Transport
+import io.github.cacack.keginker.nfc.chipMaker
 import io.github.cacack.keginker.nfc.kind
 import io.github.cacack.keginker.nfc.protocolName
 import io.github.cacack.keginker.waveshare.TRANSCEIVE_TIMEOUT_MS
@@ -21,6 +24,9 @@ internal const val MAX_NDEF_BYTES = 1_024
 
 /** Most bytes one Type 4 READ BINARY asks for. */
 private const val TYPE4_CHUNK = 250
+
+/** Most bytes of a Type 4 capability container the probe reads; 15 hold the NDEF file's entry, and each other file adds 8. */
+internal const val MAX_CC_BYTES = 128
 
 /** Most Type 2 READs (16 bytes each) the probe sends. */
 internal const val MAX_TYPE2_READS = 40
@@ -59,10 +65,13 @@ enum class ProbeStep(val activity: String) {
     SELECT_NDEF("selecting the NDEF file"),
     READ_NDEF_LENGTH("reading the NDEF length"),
     READ_NDEF("reading the NDEF message"),
+    SELECT_SYSTEM_FILE("selecting the chip's system file"),
+    READ_SYSTEM_FILE("reading the chip's system file"),
     READ_PAGES("reading memory pages"),
     GET_VERSION("reading the product version"),
     READ_SIGNATURE("reading the originality signature"),
     GET_SYSTEM_INFO("reading the system information"),
+    GET_EXTENDED_SYSTEM_INFO("reading the extended system information"),
     READ_BLOCKS("reading memory blocks"),
     VENDOR_QUERY("sending a vendor query"),
 }
@@ -165,7 +174,7 @@ internal suspend fun probeDisplay(
         is FoundTag.Writable -> tag.transport
         is FoundTag.Unsupported -> tag.openTransport?.invoke()
     }
-    val probe = Probe(transport, timeSource)
+    val probe = Probe(transport, tag.info?.let(::chipMaker), timeSource)
     val reads: (suspend () -> Unit)? = when {
         transport == null -> null
         tag.kind == TagKind.ISO_DEP -> probe::type4
@@ -239,7 +248,7 @@ private fun isBareRefusal(reply: ByteArray) =
 /** The probe stopped short; [Probe.note] says why. [endsPass] when the rest of the pass can't run either. */
 private class Stopped(val endsPass: Boolean) : Exception()
 
-private class Probe(private val transport: Transport?, timeSource: TimeSource) {
+private class Probe(private val transport: Transport?, private val chipMaker: String?, timeSource: TimeSource) {
     private val start = timeSource.markNow()
     private var pass = ProbePass.DOCUMENTED
     val exchanges = mutableListOf<ProbeExchange>()
@@ -282,8 +291,41 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
         note = note?.let { "$it $why" } ?: why
     }
 
-    /** NFC Forum Type 4: which AIDs the tag accepts, then its NDEF message through the capability container. */
+    /**
+     * NFC Forum Type 4: the NDEF reads, then the identity read the chip's own
+     * maker defines, if its UID names one. No other chip is sent it, and it
+     * comes last, so a refusal costs nothing.
+     */
     suspend fun type4() {
+        try {
+            type4Applications()
+        } catch (e: Stopped) {
+            if (e.endsPass) throw e
+        }
+        when (chipMaker) {
+            ST -> stSystemFile()
+            NXP -> wrappedGetVersion()
+        }
+    }
+
+    /** ST's system file, which sits in the NDEF application. */
+    private suspend fun stSystemFile() {
+        if (acceptedAids.none { it.contentEquals(NDEF_APPLICATION_AID) }) return
+        val selected = sendOptional(ProbeStep.SELECT_SYSTEM_FILE, selectFile(ST_SYSTEM_FILE_ID)) ?: return
+        if (isOk(selected)) sendOptional(ProbeStep.READ_SYSTEM_FILE, readBinary(0, ST_SYSTEM_FILE_BYTES))
+    }
+
+    /** All three frames, since a chip left waiting for the last may refuse the next command. */
+    private suspend fun wrappedGetVersion() {
+        var reply = sendOptional(ProbeStep.GET_VERSION, WRAPPED_GET_VERSION) ?: return
+        repeat(2) {
+            if (!hasNextFrame(reply)) return
+            reply = sendOptional(ProbeStep.GET_VERSION, NEXT_FRAME) ?: return
+        }
+    }
+
+    /** Which AIDs the tag accepts, then its NDEF message through the capability container. */
+    private suspend fun type4Applications() {
         for (aid in PROBE_AIDS) {
             if (!isOk(send(ProbeStep.SELECT_AID, selectAid(aid)))) continue
             acceptedAids += aid
@@ -296,6 +338,7 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
         okData(ProbeStep.SELECT_CC, selectFile(CC_FILE_ID), "The tag has no capability container.")
         val cc = okData(ProbeStep.READ_CC, readBinary(0, 15), "The capability container couldn't be read.")
         capabilityContainer = cc
+        if (cc.size == 15) capabilityContainer = cc + type4CcRest(cc)
         if (cc.size < 15 || u8(cc, 7) != 0x04 || u8(cc, 8) < 6) stop("The capability container lists no NDEF file.")
         if (u8(cc, 13) != 0x00) stop("The NDEF file isn't readable.")
         val maxRead = (u8(cc, 3) shl 8 or u8(cc, 4)).takeIf { it >= 1 } ?: 15
@@ -304,6 +347,9 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
         val lengthBytes = okData(ProbeStep.READ_NDEF_LENGTH, readBinary(0, 2), "The NDEF length couldn't be read.")
         if (lengthBytes.size < 2) stop("The NDEF length couldn't be read.")
         val length = u8(lengthBytes, 0) shl 8 or u8(lengthBytes, 1)
+        // Never past the file's declared size: some shelf labels answer such a read with other memory.
+        val fileSize = u8(cc, 11) shl 8 or u8(cc, 12)
+        if (length > fileSize - 2) stop("The NDEF length is more than its file holds.")
         val wanted = minOf(length, MAX_NDEF_BYTES)
         var message = ByteArray(0)
         while (message.size < wanted) {
@@ -317,6 +363,23 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
         }
         ndef = parseNdefMessage(message.copyOfRange(0, wanted))
         if (length > wanted) addNote("The NDEF message is $length bytes; only the first $wanted were read.")
+    }
+
+    /**
+     * What a capability container longer than [cc], its first 15 bytes, holds
+     * after them, up to [MAX_CC_BYTES] in all: entries for the vendor's own
+     * files. A refusal ends only this read, since the NDEF file doesn't need it.
+     */
+    private suspend fun type4CcRest(cc: ByteArray): ByteArray {
+        val wanted = minOf(u8(cc, 0) shl 8 or u8(cc, 1), MAX_CC_BYTES) - cc.size
+        val chunk = (u8(cc, 3) shl 8 or u8(cc, 4)).takeIf { it >= 1 } ?: 15
+        var rest = ByteArray(0)
+        while (rest.size < wanted) {
+            val reply = send(ProbeStep.READ_CC, readBinary(cc.size + rest.size, minOf(chunk, wanted - rest.size)))
+            if (!isOk(reply) || reply.size == 2) break
+            rest += reply.copyOfRange(0, reply.size - 2)
+        }
+        return rest
     }
 
     /**
@@ -382,7 +445,11 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
      * container. A tag that doesn't answer the system information is still read.
      */
     suspend fun nfcV() {
-        val info = sendOptional(ProbeStep.GET_SYSTEM_INFO, GET_SYSTEM_INFO)?.let(::parseSystemInfo)
+        var info = sendOptional(ProbeStep.GET_SYSTEM_INFO, GET_SYSTEM_INFO)?.let { parseSystemInfo(it) }
+        if (info != null && info.blockCount == null) {
+            info = sendOptional(ProbeStep.GET_EXTENDED_SYSTEM_INFO, GET_EXTENDED_SYSTEM_INFO)
+                ?.let { parseSystemInfo(it, extended = true) } ?: info
+        }
         systemInfo = info
         val declared = info?.blockCount
         val wanted = minOf(declared ?: MAX_NFCV_BLOCKS, MAX_NFCV_BLOCKS)
@@ -417,18 +484,26 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
 
     /**
      * Sends the commands of each of [queries], whatever the replies, except
-     * that on ISO-DEP a command refused (not `90 00`) ends its query, since
-     * the commands after it rely on it.
+     * that on ISO-DEP a command refused (no `90 00`) or left unanswered ends
+     * its query, since the commands after it rely on it. The next query's
+     * SELECT then finds out whether the tag is still there. Once a reply
+     * decodes as EZ Sign device information the family is known, so no other
+     * vendor's commands are sent.
      */
     suspend fun vendor(queries: List<VendorQuery>) {
         for (query in queries) {
+            if (deviceInfoReply?.let(::parseEzSignDeviceInfo) is EzSignDeviceInfoParse.Decoded) return
             val first = exchanges.size
             try {
                 for ((index, command) in query.commands.withIndex()) {
                     val step = if (isSelectAid(command)) ProbeStep.SELECT_AID else ProbeStep.VENDOR_QUERY
-                    val reply = send(step, command)
+                    val reply = if (query.kind == TagKind.ISO_DEP && step == ProbeStep.VENDOR_QUERY) {
+                        sendOptional(step, command) ?: break
+                    } else {
+                        send(step, command)
+                    }
                     if (command.contentEquals(DEVICE_INFO)) deviceInfoReply = reply
-                    if (query.kind == TagKind.ISO_DEP && index < query.commands.lastIndex && !isOk(reply)) break
+                    if (query.kind == TagKind.ISO_DEP && index < query.commands.lastIndex && !carriesOk(reply)) break
                 }
             } finally {
                 if (exchanges.size > first) vendorQueriesSent++
@@ -484,8 +559,16 @@ private class Probe(private val transport: Transport?, timeSource: TimeSource) {
     }
 }
 
-private fun isOk(reply: ByteArray) =
+internal fun isOk(reply: ByteArray) =
     reply.size >= 2 && reply[reply.size - 2] == 0x90.toByte() && reply[reply.size - 1] == 0x00.toByte()
+
+/** Whether [reply] has `90 00` last, where ISO 7816 puts it, or first, where a VidaBay Snap may. */
+private fun carriesOk(reply: ByteArray) =
+    isOk(reply) || (reply.size >= 2 && reply[0] == 0x90.toByte() && reply[1] == 0x00.toByte())
+
+/** Whether [reply] ends in `91 AF`, NXP's status for more frames to come. */
+internal fun hasNextFrame(reply: ByteArray) =
+    reply.size >= 2 && reply[reply.size - 2] == 0x91.toByte() && reply[reply.size - 1] == 0xAF.toByte()
 
 /** Whether an ISO/IEC 15693-3 reply's error flag is clear. */
 private fun isNfcVOk(reply: ByteArray) = reply.isNotEmpty() && u8(reply, 0) and 0x01 == 0
@@ -495,19 +578,24 @@ private fun u8(bytes: ByteArray, index: Int) = bytes[index].toInt() and 0xFF
 /**
  * Parses a Get System Information reply: flags, info flags, the 8-byte UID
  * (skipped), then each field the info flags declare. Null for an error reply
- * or one too short for what it declares.
+ * or one too short for what it declares. An [extended] reply's block count is
+ * two bytes, least significant first.
  */
-private fun parseSystemInfo(reply: ByteArray): NfcVSystemInfo? {
+private fun parseSystemInfo(reply: ByteArray, extended: Boolean = false): NfcVSystemInfo? {
     if (reply.size < 10 || !isNfcVOk(reply)) return null
     val flags = u8(reply, 1)
     fun has(bit: Int) = flags and bit != 0
-    val needed = 10 + (if (has(0x01)) 1 else 0) + (if (has(0x02)) 1 else 0) + (if (has(0x04)) 2 else 0) + (if (has(0x08)) 1 else 0)
+    val needed = 10 + (if (has(0x01)) 1 else 0) + (if (has(0x02)) 1 else 0) + (if (has(0x04)) (if (extended) 3 else 2) else 0) + (if (has(0x08)) 1 else 0)
     if (reply.size < needed) return null
     var at = 10
     val dsfid = if (has(0x01)) u8(reply, at++) else null
     val afi = if (has(0x02)) u8(reply, at++) else null
     // Blocks minus one, then block size in bytes minus one (low 5 bits).
-    val memorySize = if (has(0x04)) (u8(reply, at) to u8(reply, at + 1)).also { at += 2 } else null
+    val memorySize = when {
+        !has(0x04) -> null
+        extended -> ((u8(reply, at + 1) shl 8 or u8(reply, at)) to u8(reply, at + 2)).also { at += 3 }
+        else -> (u8(reply, at) to u8(reply, at + 1)).also { at += 2 }
+    }
     val icReference = if (has(0x08)) u8(reply, at) else null
     return NfcVSystemInfo(
         dsfid = dsfid,

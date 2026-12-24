@@ -31,7 +31,7 @@ enum Diagnostics {
     static func tagInfo(_ tag: NFCTag) -> TagInfo {
         let (technology, uid, historicalBytes, details): (String, Data, Data?, [(String, String)]) = switch tag {
         case let .miFare(tag):
-            ("MIFARE (\(NfcLog.name(tag.mifareFamily)))", tag.identifier, nil, [("MIFARE family", NfcLog.name(tag.mifareFamily))])
+            ("MIFARE (\(NfcLog.name(tag.mifareFamily)))", tag.identifier, tag.historicalBytes, [("MIFARE family", NfcLog.name(tag.mifareFamily))])
         case let .iso7816(tag):
             ("ISO 7816 (AID \(tag.initialSelectedAID))", tag.identifier, tag.historicalBytes, [
                 ("Initial selected AID", tag.initialSelectedAID),

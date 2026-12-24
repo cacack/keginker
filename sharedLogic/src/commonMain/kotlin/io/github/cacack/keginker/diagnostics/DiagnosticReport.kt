@@ -1,6 +1,7 @@
 package io.github.cacack.keginker.diagnostics
 
 import io.github.cacack.keginker.nfc.TagInfo
+import io.github.cacack.keginker.nfc.chipMaker
 import io.github.cacack.keginker.waveshare.REPLY_SHOWN_BYTES
 import io.github.cacack.keginker.waveshare.activity
 import io.github.cacack.keginker.waveshare.toHex
@@ -58,6 +59,7 @@ internal fun StringBuilder.reportHeader(title: String, app: AppInfo, device: Dev
         appendLine("Tag")
         field("Technologies", tag.technologies.takeIf { it.isNotEmpty() }?.joinToString(", "))
         field("UID", shortUid(tag.uid))
+        field("Chip maker (from the UID)", chipMaker(tag))
         // Always shown, so a reader can tell a value the platform withholds (iOS) from a missing line.
         field("ATQA", tag.atqa?.toHex() ?: UNAVAILABLE)
         field("SAK", tag.sak?.let { byteArrayOf(it.toByte()).toHex() } ?: UNAVAILABLE)

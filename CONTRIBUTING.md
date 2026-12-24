@@ -85,6 +85,9 @@ within 2% (`perceptualPrecision` 0.98): the toolbar's glass can shift by
 one shade between simulator boots. Otherwise the screenshot tests run the
 flow without capturing (Android) or skip (iOS).
 
+CI's iOS check is [optional for now](docs/operations/ci.md), so run it
+locally after changing an iOS screen.
+
 ### Pulling reports off a phone
 
 A Debug build also saves each diagnostics and display report it shows, as

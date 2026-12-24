@@ -9,10 +9,17 @@ pull request and every push to `main`.
 | Shared tests | ubuntu | `:sharedLogic` and `:sharedUI` Android host tests (JVM), including Robolectric Compose tests of the Android screens; fails if an Android README screenshot is stale and uploads `android-screenshot-diffs` |
 | Android APK | ubuntu | `:androidApp:testDebugUnitTest`, then `:androidApp:assembleDebug`, signed with the runner's debug key (never the release key); uploads `keginker-debug-apk` (kept 14 days) |
 | iOS build | macos | `:sharedLogic:iosSimulatorArm64Test`, then an unsigned simulator build of `iosApp`, then its XCTest target (`iosAppTests`) on any available iPhone simulator, then fails if it declares any permission beyond NFC ([constitution](../../CONSTITUTION.md) C4) |
-| iOS screenshots | xcode-27 (preview image) | Checks the iOS README screenshots on Xcode 27.1 and an iPhone 17e simulator on iOS 27.0, where they were recorded; uploads `ios-screenshot-diffs` if one is stale |
-| CI Success | ubuntu | Gate: fails if any job above failed or was cancelled |
+| iOS screenshots | xcode-27 (preview image) | Checks the iOS README screenshots on Xcode 27.1 and an iPhone 17e simulator on iOS 27.0, where they were recorded; uploads `ios-screenshot-diffs` if one is stale. Optional for now, see below |
+| CI Success | ubuntu | Gate: fails if any job above except iOS screenshots failed or was cancelled |
 
 `CI Success` is the required status check for merging to `main`.
+
+iOS screenshots is optional while
+[a fault in the `xcode-27` runner image](https://github.com/actions/runner-images/issues/15553)
+can hang the simulator until the job times out. After a change to an iOS
+screen, run the check locally ([CONTRIBUTING.md](../../CONTRIBUTING.md#screenshots)).
+[#193](https://github.com/cacack/keginker/issues/193) tracks making it
+required again.
 
 [`.github/workflows/release-please.yml`](../../.github/workflows/release-please.yml)
 runs on every push to `main`. It keeps a release PR open; merging it creates

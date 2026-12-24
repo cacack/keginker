@@ -122,7 +122,8 @@ jobs:
           fi
 
   # The iOS README screenshots, on the simulator they were recorded on
-  # (ScreenshotTests pins it); see CONTRIBUTING.md.
+  # (ScreenshotTests pins it); see CONTRIBUTING.md. Optional, so not in
+  # ci-success, while the runner image can hang (#193).
   ios-screenshots:
     name: iOS screenshots
     runs-on: xcode-27
@@ -161,7 +162,7 @@ jobs:
     name: CI Success
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [test, android, ios, ios-screenshots]
+    needs: [test, android, ios]
     if: always()
     steps:
       - name: Check all jobs passed

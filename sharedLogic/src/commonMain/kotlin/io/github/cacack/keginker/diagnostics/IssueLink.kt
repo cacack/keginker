@@ -1,10 +1,19 @@
 package io.github.cacack.keginker.diagnostics
 
-/** The "New display report" issue form, `.github/ISSUE_TEMPLATE/display-report.yml`. */
-private const val NEW_DISPLAY_ISSUE = "https://github.com/cacack/keginker/issues/new?template=display-report.yml"
+/**
+ * The "New display report" issue form, `.github/ISSUE_TEMPLATE/display-report.yml`.
+ * GitHub ignores `tab` here, but its iOS app leaves links that have one to the
+ * browser (github.com/apple-app-site-association). The app would open its own
+ * template list instead of the form.
+ */
+private const val NEW_DISPLAY_ISSUE = "https://github.com/cacack/keginker/issues/new?template=display-report.yml&tab=report"
 
-/** Longest link that carries the report; GitHub and browsers reject much longer ones. */
-internal const val MAX_ISSUE_URL_LENGTH = 8_000
+/**
+ * Longest link that carries the report. When the user is signed out, GitHub
+ * escapes the link again to return to it after sign-in, and answers with a 500
+ * error once that passes about 6,500 characters. Escaping adds two thirds at most.
+ */
+internal const val MAX_ISSUE_URL_LENGTH = 3_800
 
 /**
  * A link that opens the "New display report" issue form in the browser.

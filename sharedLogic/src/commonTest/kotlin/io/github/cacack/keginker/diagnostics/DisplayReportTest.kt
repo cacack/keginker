@@ -551,7 +551,7 @@ class DisplayReportTest {
         val link = displayReportIssueLink("Line 1\nUID: 04 A2 … & more")
 
         assertTrue(link.includesReport)
-        assertTrue(link.url.startsWith("https://github.com/cacack/keginker/issues/new?template=display-report.yml&report="))
+        assertTrue(link.url.startsWith("https://github.com/cacack/keginker/issues/new?template=display-report.yml&tab=report&report="))
         assertTrue(link.url.endsWith("Line%201%0AUID%3A%2004%20A2%20%E2%80%A6%20%26%20more"), link.url)
     }
 
@@ -560,7 +560,16 @@ class DisplayReportTest {
         val link = displayReportIssueLink("x".repeat(MAX_ISSUE_URL_LENGTH))
 
         assertFalse(link.includesReport)
-        assertEquals("https://github.com/cacack/keginker/issues/new?template=display-report.yml", link.url)
+        assertEquals("https://github.com/cacack/keginker/issues/new?template=display-report.yml&tab=report", link.url)
+    }
+
+    @Test
+    fun issueLinkStaysShortEnoughForGitHubSignIn() {
+        // The worst case: every character of the report is escaped, then escaped again for sign-in.
+        val link = (1..MAX_ISSUE_URL_LENGTH).map { displayReportIssueLink("\n".repeat(it)) }.last { it.includesReport }
+
+        assertTrue(link.url.length <= MAX_ISSUE_URL_LENGTH)
+        assertTrue(percentEncode(link.url).length < 6_500, "${percentEncode(link.url).length}")
     }
 
     @Test

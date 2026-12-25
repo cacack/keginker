@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.0](https://github.com/cacack/keginker/compare/v0.8.0...v0.9.0) (2026-12-25)
+
+
+### Features
+
+* **report:** read the chip's own identity from NXP, ST and NFC-V tags ([7064cbe](https://github.com/cacack/keginker/commit/7064cbea878821b9eb75373f9b50507265f75a5f)), refs [#196](https://github.com/cacack/keginker/issues/196)
+* **report:** recognize more displays in Report a display ([9f5a82d](https://github.com/cacack/keginker/commit/9f5a82dd7b21d8fa5e1d3d410685fd50123f56da)), refs [#196](https://github.com/cacack/keginker/issues/196)
+
+
+### Bug Fixes
+
+* **ezsign:** don't take a six-color panel for a four-color one ([3daa45a](https://github.com/cacack/keginker/commit/3daa45a2bb2733cdd9e2ededb3ba437fd03708c6))
+* **report:** open the pre-filled GitHub form from a display report ([ab784b3](https://github.com/cacack/keginker/commit/ab784b3b0bc346e071d76ef77fc3a0c4650572cc))
+
 ## [0.8.0](https://github.com/cacack/keginker/compare/v0.7.0...v0.8.0) (2026-10-31)
 
 

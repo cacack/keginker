@@ -23,6 +23,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TestTimeSource
 import kotlinx.coroutines.test.runTest
 
@@ -52,8 +53,10 @@ private suspend fun write(display: LabelDisplay, tag: Transport, view: ByteArray
     EzSignLabelWriter(tag, infoFrom(deviceInfoData(display))).write(display, view, log)
 
 class EzSignLabelWriterTest {
+    // The timeout only allows for a slow CI simulator, which once ran this past
+    // runTest's default 60 s; see WriteControllerFaultTest.
     @Test
-    fun aLabelLandsInEachDisplaysMemoryAsItsNativePixels() = runTest {
+    fun aLabelLandsInEachDisplaysMemoryAsItsNativePixels() = runTest(timeout = 5.minutes) {
         forEachSeed { random ->
             for (display in EZ_SIGN_DISPLAYS) {
                 val tag = simulatedEzSign(deviceInfoData(display))
